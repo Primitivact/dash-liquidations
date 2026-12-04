@@ -58,11 +58,15 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
 .k>span{display:block;font-size:13px;color:var(--mut)}
 .k b{display:block;font:600 clamp(20px,2.2vw,26px)/1.15 "Inter Tight",sans-serif;font-variant-numeric:tabular-nums;white-space:nowrap}
 .k small{font-size:13px;color:var(--mut);font-variant-numeric:tabular-nums}
+.mem{font-size:13px;color:var(--mut);flex:1 1 240px}
+.rst{font-size:14px}
 .up{color:var(--short)}.dn{color:var(--long)}
 </style>
 <section class="band" style="padding-bottom:6px">
   <div class="status">
     <div class="exs" id="exs"></div>
+    <span class="mem" id="mem">Mémoire locale : chargement…</span>
+    <button id="rst" class="rst">Effacer la mémoire</button>
   </div>
   <div class="kpis" id="kpis">
     <div class="k"><span>Prix (dernier échange)</span><b id="kPx">…</b><small id="kPxS">connexion…</small></div>
@@ -178,7 +182,7 @@ function setSt(ex,k,v){if(S.st[ex][k]!==v){S.st[ex][k]=v;renderExs()}}
 function renderExs(){
   $('exs').innerHTML=EXS.map(e=>{const s=S.st[e];const lvl=s.ws==='ok'&&s.book==='ok'?'ok':s.ws==='err'?'err':s.ws==='ok'?'warn':'';
     const n=S.books[e].b.size+S.books[e].a.size;
-    const hist=s.hist==='live'?'en direct':s.hist==='ok'?'historique ok':s.hist==='err'?'historique indispo.':s.hist?'historique…':'';
+    const hist=s.hist==='resume'?'historique repris':s.hist==='live'?'en direct':s.hist==='ok'?'historique ok':s.hist==='err'?'historique indispo.':s.hist?'historique…':'';
     return `<label class="ex"><input type="checkbox" data-ex="${e}" ${pref.on[e]?'checked':''}><span class="dot ${lvl}"></span>${EXN[e]}<small>${n?n+' niv.':''}${s.book==='warn'?' partiel':''}${hist?' · '+hist:''}</small></label>`}).join('');
 }
 $('exs').addEventListener('change',ev=>{const e=ev.target.dataset.ex;if(!e)return;pref.on[e]=ev.target.checked;store.set('on',pref.on);S.hmDirty=true;tick()});
@@ -295,7 +299,7 @@ function step(){
     if(d>0)addPos(e,p,d,bs);else if(d<0)scale(e,cur/prev);
   }
 }
-function runHist(ex,bars){
+function runHist(ex,bars,gap){
   let prev=null;
   for(const b of bars){
     if(!(b.oi>0)||!(b.h>0))continue;
@@ -307,27 +311,34 @@ function runHist(ex,bars){
     }
     prev=b.oi;
   }
-  if(bars.length){const age=(Date.now()-bars[0].t)/36e5/2;scale(ex,Math.pow(.5,age/MODEL.halfLifeH))}
+  if(bars.length&&!gap){const age=(Date.now()-bars[0].t)/36e5/2;scale(ex,Math.pow(.5,age/MODEL.halfLifeH))}
   if(S.sLo<Infinity)sweep(ex,S.sLo,S.sHi);
 }
-async function hist(ex,fn){
-  const gen=S.gen;setSt(ex,'hist','load');
-  try{const bars=await fn();if(gen!==S.gen)return;if(!bars.length)throw 0;runHist(ex,bars);setSt(ex,'hist','ok')}
-  catch(e){if(gen===S.gen)setSt(ex,'hist','err')}
+async function hist(ex,fn,since){
+  const gen=S.gen;
+  if(since&&Date.now()-since<6*6e4){setSt(ex,'hist','resume');return}
+  setSt(ex,'hist','load');
+  try{let bars=await fn();if(gen!==S.gen)return;if(since)bars=bars.filter(b=>b.t>=since-3e5);if(!bars.length)throw 0;
+    runHist(ex,bars,!!since);setSt(ex,'hist',since?'resume':'ok');if(since)S.gapDone.push(EXN[ex])}
+  catch(e){if(gen===S.gen)setSt(ex,'hist',since?'resume':'err')}
 }
-function bootstrap(){
+function bootstrap(since){
   const c=S.c;
   hist('bn',async()=>{
     const [k,oi]=await Promise.all([getJ(`https://fapi.binance.com/fapi/v1/klines?symbol=${c.by}&interval=5m&limit=500`),getJ(`https://fapi.binance.com/futures/data/openInterestHist?symbol=${c.by}&period=5m&limit=500`)]);
     const om=new Map(oi.map(x=>[Math.floor(x.timestamp/3e5)*3e5,+x.sumOpenInterest]));
     return k.map(r=>({t:r[0],o:+r[1],h:+r[2],l:+r[3],c:+r[4],v:+r[5],tb:+r[9],oi:om.get(r[0])??om.get(r[0]+3e5)}));
-  });
+  },since);
   hist('by',async()=>{
     const [k,oi]=await Promise.all([getJ(`https://api.bybit.com/v5/market/kline?category=linear&symbol=${c.by}&interval=5&limit=200`),getJ(`https://api.bybit.com/v5/market/open-interest?category=linear&symbol=${c.by}&intervalTime=5min&limit=200`)]);
     const om=new Map(oi.result.list.map(x=>[Math.floor(+x.timestamp/3e5)*3e5,+x.openInterest]));
     return k.result.list.map(r=>({t:+r[0],o:+r[1],h:+r[2],l:+r[3],c:+r[4],v:+r[5],oi:om.get(+r[0])??om.get(+r[0]+3e5)})).reverse();
-  });
-  setSt('ok','hist','live'); // OKX ne permet pas de lire l'historique d'OI depuis un navigateur
+  },since);
+  setSt('ok','hist',since?'resume':'live'); // OKX ne permet pas de lire l'historique d'OI depuis un navigateur
+  if(since&&Date.now()-since>=6*6e4){ // pendant la coupure : on retire au moins les niveaux OKX que le prix a traversés
+    const gen=S.gen;getJ(`https://www.okx.com/api/v5/market/candles?instId=${c.ok}&bar=5m&limit=300`).then(j=>{if(gen!==S.gen)return;
+      for(const r of j.data.reverse())if(+r[0]>=since-3e5)sweep('ok',+r[3],+r[2])}).catch(()=>{});
+  }
 }
 
 /* ---------- snapshots carnet pour la heatmap ---------- */
@@ -337,7 +348,7 @@ function snap(){
   for(const e of EXS){if(!pref.on[e])continue;const bk=S.books[e];
     for(const side of [bk.b,bk.a])for(const [p,q] of side){if(Math.abs(p-S.last)>lim)continue;const k=Math.round(p/bb);m.set(k,(m.get(k)||0)+q*p)}}
   const idx=new Int32Array(m.size),val=new Float32Array(m.size);let i=0;for(const [k,v] of m){idx[i]=k;val[i]=v;i++}
-  S.snaps.push({t:Date.now(),mid:S.last,idx,val});if(S.snaps.length>COLS)S.snaps.shift();
+  const now=Date.now();S.snaps.push({t:now,mid:S.last,idx,val});while(S.snaps.length&&(S.snaps.length>COLS||S.snaps[0].t<now-COLS*(+pref.win)))S.snaps.shift();
   S.hmDirty=true;
 }
 
@@ -356,7 +367,8 @@ const yOf=p=>G.top+(G.pMax-p)/(G.pMax-G.pMin)*G.ph;
 function niceStep(r){const e=Math.pow(10,Math.floor(Math.log10(r))),f=r/e;return (f<1.5?1:f<3?2:f<7?5:10)*e}
 function buildHeat(rows){
   const n=S.snaps.length,buf=new Float32Array(COLS*rows),bb=S.c.bb,span=G.pMax-G.pMin;
-  for(let i=0;i<n;i++){const s=S.snaps[i],col=COLS-n+i;
+  const sm=+pref.win,now=Date.now();
+  for(let i=0;i<n;i++){const s=S.snaps[i],col=Math.round(COLS-1-(now-s.t)/sm);if(col<0||col>=COLS)continue;
     for(let j=0;j<s.idx.length;j++){const p=s.idx[j]*bb;if(p+bb/2<G.pMin||p-bb/2>G.pMax)continue;
       const r0=Math.max(0,Math.floor((G.pMax-p-bb/2)/span*rows)),r1=Math.min(rows-1,Math.max(r0,Math.ceil((G.pMax-p+bb/2)/span*rows)-1));
       for(let r=r0;r<=r1;r++)buf[r*COLS+col]+=s.val[j]}}
@@ -387,7 +399,7 @@ function draw(){
   ctx.imageSmoothingEnabled=true;ctx.drawImage(off,0,0,COLS,rows,0,G.top,G.hmW,G.ph);
   const winMs=COLS*(+pref.win),now=Date.now(),xT=t=>G.hmW*(1-(now-t)/winMs);
   // trajectoire du prix
-  ctx.beginPath();let first=true;for(const s of S.snaps){const x=xT(s.t),y=yOf(s.mid);if(first){ctx.moveTo(x,y);first=false}else ctx.lineTo(x,y)}
+  ctx.beginPath();let pt=0;for(const s of S.snaps){const x=xT(s.t),y=yOf(s.mid);if(!pt||s.t-pt>3*(+pref.win))ctx.moveTo(x,y);else ctx.lineTo(x,y);pt=s.t}
   ctx.strokeStyle='rgba(255,255,255,.9)';ctx.lineWidth=1.4;ctx.stroke();
   // liquidations réelles
   for(const l of S.liqs){if(!pref.on[l.ex]||now-l.t>winMs)continue;const x=xT(l.t),y=yOf(l.p);if(y<G.top||y>G.top+G.ph)continue;
@@ -465,18 +477,48 @@ function tape(){
   const rows=S.liqs.filter(l=>pref.on[l.ex]&&l.usd>=S.tapeMin).slice(-40).reverse();
   $('tape').innerHTML=rows.length?rows.map(l=>`<tr><td>${new Date(l.t).toLocaleTimeString('fr-FR')}</td><td>${EXN[l.ex]}</td><td class="${l.side==='long'?'dn':'up'}">${l.side==='long'?'Long liquidé':'Short liquidé'}</td><td class="n">${esc(fPx(l.p))}</td><td class="n">${esc(fUsd(l.usd))}</td></tr>`).join(''):'<tr><td colspan="5" class="empty">Aucune liquidation au-dessus du seuil depuis l\'ouverture.</td></tr>';
 }
-function tick(){if(!S)return;kpis();tape();renderExs()}
+function tick(){if(!S)return;kpis();tape();renderExs();$('mem').textContent=memText()}
 const levelsText=()=>(S.cl||[]).map(c=>`${S.sym} ${fPx(c.p)} ${c.side==='S'?'liq. shorts':'liq. longs'} ≈ ${fUsd(c.usd)} (${fPct(c.d)})`).join('\n');
 $('cp').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(levelsText());$('cpm').textContent='Copié.'}catch(e){$('cpm').textContent='Copie refusée par le navigateur.'}});
 $('csv').addEventListener('click',()=>{const t='actif;prix;cote;distance_pct;montant_usd\n'+(S.cl||[]).map(c=>[S.sym,c.p.toFixed(S.c.dp),c.side==='S'?'shorts':'longs',(c.d*100).toFixed(2),Math.round(c.usd)].join(';')).join('\n');
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([t],{type:'text/csv'}));a.download=`liquidations_estimees_${S.sym}.csv`;document.body.appendChild(a);a.click();a.remove()});
 
+/* ---------- mémoire locale (IndexedDB, propre à ce navigateur) ---------- */
+const DB=(()=>{let p=null;
+  const open=()=>p||(p=new Promise((res,rej)=>{const r=indexedDB.open('liqv',1);r.onupgradeneeded=()=>r.result.createObjectStore('s');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)}));
+  const tx=async(mode,fn)=>{const db=await open();return new Promise((res,rej)=>{const t=db.transaction('s',mode),rq=fn(t.objectStore('s'));t.oncomplete=()=>res(rq.result);t.onerror=()=>rej(t.error)})};
+  return {get:k=>tx('readonly',s=>s.get(k)).catch(()=>null),put:(k,v)=>tx('readwrite',s=>s.put(v,k)).catch(()=>{}),del:k=>tx('readwrite',s=>s.delete(k)).catch(()=>{})};
+})();
+const fDur=ms=>ms<36e5?Math.max(1,Math.round(ms/6e4))+' min':ms<1728e5?Math.round(ms/36e5)+' h':Math.round(ms/864e5)+' j';
+function save(){
+  if(!S||!S.last||!S.ready)return;
+  const o={v:1,savedAt:Date.now(),win:pref.win,M:{},liqs:S.liqs,snaps:S.snaps};
+  for(const e of EXS)o.M[e]={L:[...S.M[e].L],S:[...S.M[e].S]};
+  S.savedAt=o.savedAt;DB.put(S.sym,o);
+}
+function restore(sv){
+  const el=Date.now()-sv.savedAt;
+  for(const e of EXS){if(!sv.M[e])continue;S.M[e].L=new Map(sv.M[e].L);S.M[e].S=new Map(sv.M[e].S);scale(e,Math.pow(.5,el/36e5/MODEL.halfLifeH))}
+  const cut=Date.now()-6*36e5;S.liqs=(sv.liqs||[]).filter(l=>l.t>=cut);
+  if(sv.win===pref.win)S.snaps=(sv.snaps||[]).filter(s=>s.t>=Date.now()-COLS*(+pref.win));
+  S.restored={at:sv.savedAt,gap:el};
+}
+function memText(){
+  if(!S.ready)return 'Mémoire locale : chargement…';
+  let t=S.restored?`Reprise de la session du ${new Date(S.restored.at).toLocaleString('fr-FR',{dateStyle:'short',timeStyle:'short'})}, coupure de ${fDur(S.restored.gap)}`+(S.gapDone.length?` comblée via ${S.gapDone.join(' et ')}`:''):'Nouvelle mémoire locale';
+  if(S.savedAt)t+=` · sauvegardé il y a ${Math.round((Date.now()-S.savedAt)/1e3)} s`;
+  return t;
+}
+
 /* ---------- démarrage / changement d'actif ---------- */
 let gen=0;
-function start(sym){
-  if(S){S.gen=-1;for(const t of S.timers)clearInterval(t);for(const s of S.socks)try{s.close()}catch(e){}}
-  S=fresh(sym,++gen);$('ttl').textContent='Liquidité et liquidations, '+sym;renderExs();
-  startBinance();startBybit();startOkx();bootstrap();
+async function start(sym,noRestore){
+  if(S){save();S.gen=-1;for(const t of S.timers)clearInterval(t);for(const s of S.socks)try{s.close()}catch(e){}}
+  S=fresh(sym,++gen);S.gapDone=[];const g=S.gen;$('ttl').textContent='Liquidité et liquidations, '+sym;renderExs();$('mem').textContent=memText();
+  const sv=noRestore?null:await DB.get(sym);if(g!==S.gen)return;
+  let since=0;if(sv&&sv.v===1&&sv.M&&Date.now()-sv.savedAt<7*864e5){restore(sv);since=sv.savedAt}
+  S.ready=true;S.hmDirty=true;
+  startBinance();startBybit();startOkx();bootstrap(since);
   S.timers.push(setInterval(()=>{if(S.lo<Infinity){for(const e of EXS)sweep(e,S.lo,S.hi);S.lo=S.last;S.hi=S.last}},250));
   S.timers.push(setInterval(step,5000));
   S.timers.push(setInterval(()=>{if(!S.last)return;const lim=S.last*.15;for(const e of EXS)for(const m of [S.books[e].b,S.books[e].a])for(const p of m.keys())if(Math.abs(p-S.last)>lim)m.delete(p)},10000));
@@ -484,13 +526,17 @@ function start(sym){
   S.timers.push(setInterval(snap,+pref.win));
   S.timers.push(setInterval(()=>{if(hover==null)draw()},250));
   S.timers.push(setInterval(tick,1000));
+  S.timers.push(setInterval(save,30000));
 }
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')save()});
+window.addEventListener('pagehide',save);
+$('rst').addEventListener('click',async()=>{S.ready=false;await DB.del(pref.sym);start(pref.sym,true)});
 $('sym').addEventListener('change',e=>{pref.sym=e.target.value;store.set('sym',pref.sym);start(pref.sym)});
 $('rng').addEventListener('change',e=>{pref.rng=e.target.value;store.set('rng',pref.rng);S.center=S.last;S.hmDirty=true;draw()});
 $('win').addEventListener('change',e=>{pref.win=e.target.value;store.set('win',pref.win);start(pref.sym)});
 $('minq').addEventListener('change',tape);
 const ro=new ResizeObserver(()=>{if(S)S.hmDirty=true;draw()});ro.observe($('fig'));
-window.__LV={get S(){return S},trade,liq,onOI,snap,step,draw,tick,addPos};
+window.__LV={get S(){return S},trade,liq,onOI,snap,step,draw,tick,addPos,save,start};
 start(pref.sym);
 }
 </script>
