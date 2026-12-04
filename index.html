@@ -138,7 +138,7 @@ details li{margin-bottom:6px}
       <li><b>Carnets</b> : Binance (1000 niveaux, resynchronisé par snapshot), Bybit (200 niveaux), OKX (400 niveaux). Les tailles sont converties en dollars puis additionnées par tranche de prix. Un mur qui apparaît puis disparaît avant d'être touché peut être du spoofing : regarde sa durée sur la heatmap.</li>
       <li><b>Liquidations réelles</b> : flux publics forceOrder (Binance), allLiquidation (Bybit), liquidation-orders (OKX).</li>
       <li><b>Liquidations estimées</b> : chaque hausse de l'open interest est traitée comme de nouvelles positions ouvertes au prix moyen de la période. Chaque contrat a un long et un short ; le côté agresseur (achats ou ventes au marché) reçoit un profil de levier « détail » (3× à 100×), le côté passif un profil faible levier. Prix de liquidation ≈ entrée × (1 ∓ 1/levier ± marge de maintien 0,4 %). Une baisse de l'OI réduit proportionnellement les niveaux de l'exchange ; un niveau traversé par le prix est retiré ; tout s'efface lentement (demi-vie 72 h).</li>
-      <li><b>Historique</b> : au chargement, la carte est reconstruite à partir des bougies 5 min et de l'historique d'OI disponibles gratuitement (≈ 40 h Binance, ≈ 16 h Bybit, ≈ 8 h OKX). Si un exchange refuse la requête depuis le navigateur, la carte se construit en direct à partir de l'ouverture de la page.</li>
+      <li><b>Historique</b> : au chargement, la carte est reconstruite à partir des bougies 5 min et de l'historique d'OI disponibles gratuitement (≈ 40 h Binance, ≈ 16 h Bybit ; OKX ne l'autorise pas depuis un navigateur et se construit en direct). Si un exchange refuse la requête depuis le navigateur, la carte se construit en direct à partir de l'ouverture de la page.</li>
       <li><b>Limites</b> : levier réel, positions couvertes, cross margin et prix d'entrée réels sont inconnus. Les montants sont des ordres de grandeur ; ce qui compte, c'est où se trouvent les amas les uns par rapport aux autres.</li>
       <li>Les paramètres (paliers de levier, poids, marge, demi-vie, tailles de tranche) sont en haut du script, dans <code>MODEL</code> et <code>CFG</code>.</li>
     </ul>
@@ -178,7 +178,7 @@ function setSt(ex,k,v){if(S.st[ex][k]!==v){S.st[ex][k]=v;renderExs()}}
 function renderExs(){
   $('exs').innerHTML=EXS.map(e=>{const s=S.st[e];const lvl=s.ws==='ok'&&s.book==='ok'?'ok':s.ws==='err'?'err':s.ws==='ok'?'warn':'';
     const n=S.books[e].b.size+S.books[e].a.size;
-    const hist=s.hist==='ok'?'historique ok':s.hist==='err'?'historique indispo.':s.hist?'historique…':'';
+    const hist=s.hist==='live'?'en direct':s.hist==='ok'?'historique ok':s.hist==='err'?'historique indispo.':s.hist?'historique…':'';
     return `<label class="ex"><input type="checkbox" data-ex="${e}" ${pref.on[e]?'checked':''}><span class="dot ${lvl}"></span>${EXN[e]}<small>${n?n+' niv.':''}${s.book==='warn'?' partiel':''}${hist?' · '+hist:''}</small></label>`}).join('');
 }
 $('exs').addEventListener('change',ev=>{const e=ev.target.dataset.ex;if(!e)return;pref.on[e]=ev.target.checked;store.set('on',pref.on);S.hmDirty=true;tick()});
@@ -327,11 +327,7 @@ function bootstrap(){
     const om=new Map(oi.result.list.map(x=>[Math.floor(+x.timestamp/3e5)*3e5,+x.openInterest]));
     return k.result.list.map(r=>({t:+r[0],o:+r[1],h:+r[2],l:+r[3],c:+r[4],v:+r[5],oi:om.get(+r[0])??om.get(+r[0]+3e5)})).reverse();
   });
-  hist('ok',async()=>{
-    const [k,oi]=await Promise.all([getJ(`https://www.okx.com/api/v5/market/candles?instId=${c.ok}&bar=5m&limit=300`),getJ(`https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-history?instId=${c.ok}&period=5m&limit=100`)]);
-    const om=new Map(oi.data.map(x=>[Math.floor(+x[0]/3e5)*3e5,+x[2]]));
-    return k.data.map(r=>({t:+r[0],o:+r[1],h:+r[2],l:+r[3],c:+r[4],oi:om.get(+r[0])??om.get(+r[0]+3e5)})).reverse();
-  });
+  setSt('ok','hist','live'); // OKX ne permet pas de lire l'historique d'OI depuis un navigateur
 }
 
 /* ---------- snapshots carnet pour la heatmap ---------- */
